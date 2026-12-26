@@ -1,0 +1,32 @@
+name: Test
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+
+permissions:
+  contents: read
+
+env:
+  EVERYTHING: .
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./
+        id: changed
+        with:
+          path: no-such-directory ${EVERYTHING}
+      - uses: ./
+        id: unchanged
+        with:
+          path: no-such-directory
+      - name: Raise error if the changes are detected incorrectly
+        if: ${{ steps.changed.outputs.modified == 0 || steps.unchanged.outputs.modified != 0 }}
+        run: exit 1
