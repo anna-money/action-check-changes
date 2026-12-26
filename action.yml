@@ -3,27 +3,57 @@ description: Checks if there are any changes in the path
 
 inputs:
   path:
-    description: Path to check
+    description: Path to check, or several paths separated by spaces
     required: true
 outputs:
   modified:
-    description: Is path modified
+    description: Number of modified files in the path
     value: ${{ steps.modified.outputs.modified }}
 
 runs:
   using: composite
   steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        ref: ${{ github.event.pull_request.head.sha }}
-        fetch-depth: 0
     - id: modified
-      shell: bash
-      run: |
-        COMMITS=$(jq '.pull_request.commits // .commits | length' ${GITHUB_EVENT_PATH})
-        echo "Commits found: $COMMITS"
-        MODIFIED=$(git diff-index HEAD~$COMMITS -- ${{ inputs.path }} | wc -l | awk '{print $1}')
-        echo "Modified files: $MODIFIED"
-        echo "$(git diff-index --stat HEAD~$COMMITS -- ${{ inputs.path }})"
-        echo "modified=$MODIFIED" >> $GITHUB_OUTPUT
+      uses: actions/github-script@v9
+      env:
+        PATHS: ${{ inputs.path }}
+      with:
+        script: |
+          const maxComparedFiles = 300;
+
+          const expandVariable = (_, name) => {
+            if (!(name in process.env)) {
+              throw new Error(`Unknown variable in the path: ${name}`);
+            }
+            return process.env[name];
+          };
+          const paths = process.env.PATHS.replace(/\$\{(\w+)\}/g, expandVariable)
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((path) => path.replace(/\/$/, ''));
+          const isInPaths = (file) => paths.some((path) => path === '.' || file === path || file.startsWith(`${path}/`));
+
+          const pullRequest = context.payload.pull_request;
+          const base = pullRequest?.base.ref ?? context.payload.before;
+          const head = pullRequest?.head.sha ?? context.sha;
+          if (!base) {
+            core.warning(`Nothing to compare with on ${context.eventName}`);
+            core.setOutput('modified', 0);
+            return;
+          }
+
+          const { data } = await github.rest.repos.compareCommitsWithBasehead({
+            ...context.repo,
+            basehead: `${base}...${head}`,
+          });
+          const modified = data.files.filter((file) =>
+            [file.filename, file.previous_filename].some((name) => name && isInPaths(name)),
+          );
+          modified.forEach((file) => core.info(`${file.status} ${file.filename}`));
+
+          if (!modified.length && data.files.length >= maxComparedFiles) {
+            core.warning(`GitHub returned only the first ${maxComparedFiles} files, assuming the path is modified`);
+            core.setOutput('modified', 1);
+            return;
+          }
+          core.setOutput('modified', modified.length);
